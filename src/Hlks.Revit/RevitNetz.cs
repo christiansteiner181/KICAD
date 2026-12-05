@@ -60,40 +60,23 @@ public sealed class RevitNetz
         public required Element E;
         public required Art Art;
         public required string Kz;
-        public string? Klasse;           // Apparat
+        public ApparatWahl? Wahl;        // Apparat, Wassererwärmer
         public string? Medium;           // Leitung, Formteil (aus dem Netz)
         public List<Connector> Conn = [];
         public int Reihe = -1;           // Reihenfolge der Breitensuche (Abstand zur Wurzel)
         public Connector? Anfang;        // Leitung: Connector am Anfang (Fliessrichtung)
     }
 
-    static readonly (string Klasse, string[] Worte)[] ApparatNamen =
-    [
-        ("WC", ["wc", "toilet", "klosett", "water closet", "closet"]),
-        ("Waschtisch", ["waschtisch", "lavabo", "lavatory", "washbasin", "wash basin", "handwasch", "vanity"]),
-        ("Dusche", ["dusche", "shower"]),
-        ("Badewanne", ["badewanne", "bathtub", "bath tub", "tub", "wanne"]),
-        ("Waschmaschine", ["waschmaschine", "washing machine", "washer"]),
-        ("Ausgussbecken", ["ausguss", "mop", "service sink", "utility sink"]),
-        ("Spueltisch", ["spül", "spuel", "kitchen", "küche", "kueche", "sink"]),
-        ("Bodenablauf", ["bodenablauf", "floor drain", "ablauf", "drain"]),
-    ];
-    static readonly string[] WassererwaermerNamen = ["warmwasser", "wassererwärmer", "wassererwaermer", "boiler", "water heater", "speicher"];
-    /// <summary>Gebäudeanschluss in Revit (Netzende zum Versorger bzw. zur Kanalisation) – dort beginnt die Fliessrichtung.</summary>
-    static readonly string[] AnschlussNamen = ["buildingconnection", "building connection", "hausanschluss", "gebäudeanschluss", "gebaeudeanschluss"];
-    /// <summary>Anschlüsse der Katalogklassen (kataloge/klassen.json); ein Revit-Connector ohne passenden Anschluss wird nicht verbunden.</summary>
-    static readonly Dictionary<string, string[]> Anschluesse = new()
-    {
-        ["WC"] = ["sw", "kw"], ["Waschtisch"] = ["sw", "kw", "ww"], ["Dusche"] = ["sw", "kw", "ww"], ["Badewanne"] = ["sw", "kw", "ww"],
-        ["Spueltisch"] = ["sw", "kw", "ww"], ["Waschmaschine"] = ["sw", "kw"], ["Ausgussbecken"] = ["sw", "kw", "ww"], ["Bodenablauf"] = ["sw"],
-        ["Wassererwaermer"] = ["kw", "ww"],
-    };
+    readonly RevitZuordnung zuordnung;
     /// <summary>Connector im Netz (Rohr/Formteil), der an einem Gebäudeanschluss hängt.</summary>
     readonly List<Connector> gebaeudeanschluss = [];
+    /// <summary>Produktlinie je Revit-Rohrsegment: Familien-Id im KICAD-Projekt und die dort vorhandenen DN.</summary>
+    readonly Dictionary<ElementId, (string Id, HashSet<double> Dn)> produktlinien = [];
 
     public RevitNetz(Document doc, Katalog katalog)
     {
         this.doc = doc;
+        zuordnung = new RevitZuordnung(katalog);
         Projekt = Projekt.Anlegen(katalog, null, $"Revit: {doc.Title}", "Revit-Probe", Environment.MachineName, "import");
         Befehl("element_anlegen", new JsonObject { ["klasse"] = "Gebaeude", ["kennzeichen"] = "GEB" });
         Befehl("element_anlegen", new JsonObject
@@ -160,18 +143,10 @@ public sealed class RevitNetz
             if (r.Owner is not null && r.Owner.Id != c.Owner.Id && r.Owner is not MEPSystem && (r.ConnectorType & ConnectorType.Physical) != 0) yield return r;
     }
 
-    static string Text(Element e)
-    {
-        var fam = e is FamilyInstance f ? f.Symbol?.FamilyName + " " + f.Symbol?.Name : "";
-        return (fam + " " + e.Name).ToLowerInvariant();
-    }
+    static string Text(Element e) => RevitZuordnung.Text(e);
 
-    static string? ApparatKlasse(Element e)
-    {
-        var t = Text(e);
-        foreach (var (k, w) in ApparatNamen) if (w.Any(t.Contains)) return k;
-        return null;
-    }
+    static double GroessterAnschluss(List<Connector> conn) =>
+        conn.Select(c => { try { return c.Shape == ConnectorProfileType.Round ? c.Radius * 2 * Mm : 0; } catch (Autodesk.Revit.Exceptions.ApplicationException) { return 0; } }).DefaultIfEmpty(0).Max();
 
     static bool Kategorie(Element e, BuiltInCategory k) => e.Category?.BuiltInCategory == k;
 
@@ -198,11 +173,11 @@ public sealed class RevitNetz
                     Knoten? neu = null;
                     if (Kategorie(o, BuiltInCategory.OST_PipeFitting) || Kategorie(o, BuiltInCategory.OST_PipeAccessory))
                         neu = new Knoten { E = o, Art = Art.Formteil, Kz = $"F-{o.Id.Value}", Medium = knoten[e.Id].Medium, Conn = Connectoren(o) };
-                    else if (Kategorie(o, BuiltInCategory.OST_PlumbingFixtures) && ApparatKlasse(o) is { } kl)
-                        neu = new Knoten { E = o, Art = Art.Apparat, Kz = $"{kl}-{o.Id.Value}", Klasse = kl, Conn = Connectoren(o) };
-                    else if (WassererwaermerNamen.Any(Text(o).Contains))
-                        neu = new Knoten { E = o, Art = Art.Wassererwaermer, Kz = $"WE-{o.Id.Value}", Klasse = "Wassererwaermer", Conn = Connectoren(o) };
-                    if (neu is null && AnschlussNamen.Any(Text(o).Contains)) { gebaeudeanschluss.Add(c); continue; }
+                    else if (Kategorie(o, BuiltInCategory.OST_PlumbingFixtures) && Connectoren(o) is var co && zuordnung.Apparat(o, GroessterAnschluss(co)) is { } w)
+                        neu = new Knoten { E = o, Art = Art.Apparat, Kz = $"{w.Klasse}-{o.Id.Value}", Wahl = w, Conn = co };
+                    else if (zuordnung.Wassererwaermer.Any(Text(o).Contains))
+                        neu = new Knoten { E = o, Art = Art.Wassererwaermer, Kz = $"WE-{o.Id.Value}", Wahl = new("Wassererwaermer", null, ["kw", "ww"], "Tabelle wassererwaermer"), Conn = Connectoren(o) };
+                    if (neu is null && zuordnung.Gebaeudeanschluss.Any(Text(o).Contains)) { gebaeudeanschluss.Add(c); continue; }
                     if (neu is null)
                     {
                         var name = $"{o.Category?.Name}: {(o is FamilyInstance fi ? fi.Symbol?.FamilyName + " / " + fi.Symbol?.Name : o.Name)}";
@@ -215,7 +190,11 @@ public sealed class RevitNetz
         }
         Statistik["leitungen"] = new JsonObject(knoten.Values.Where(k => k.Art == Art.Leitung).GroupBy(k => k.Medium!).Select(g => KeyValuePair.Create(g.Key, (JsonNode?)g.Count())));
         Statistik["formteile"] = knoten.Values.Count(k => k.Art == Art.Formteil);
-        Statistik["apparate"] = new JsonObject(knoten.Values.Where(k => k.Art == Art.Apparat).GroupBy(k => k.Klasse!).Select(g => KeyValuePair.Create(g.Key, (JsonNode?)g.Count())));
+        var app = knoten.Values.Where(k => k.Art == Art.Apparat).Select(k => k.Wahl!).ToList();
+        Statistik["apparate"] = new JsonObject(app.GroupBy(w => $"{w.Klasse} / {w.SanitaerArt ?? "Vorgabe der Klasse"}").OrderBy(g => g.Key)
+            .Select(g => KeyValuePair.Create(g.Key, (JsonNode?)g.Count())));
+        Statistik["apparateQuelle"] = new JsonObject(app.GroupBy(w => w.Quelle).OrderByDescending(g => g.Count()).Select(g => KeyValuePair.Create(g.Key, (JsonNode?)g.Count())));
+        Statistik["zuordnungstabelle"] = zuordnung.Pfad;
         Statistik["wassererwaermer"] = knoten.Values.Count(k => k.Art == Art.Wassererwaermer);
         Statistik["nichtZugeordnet"] = new JsonObject(unbekannt.OrderByDescending(x => x.Value).Take(25).Select(x => KeyValuePair.Create(x.Key, (JsonNode?)x.Value)));
     }
@@ -298,11 +277,55 @@ public sealed class RevitNetz
         // Apparate und Wassererwärmer
         foreach (var k in knoten.Values.Where(k => k.Art is Art.Apparat or Art.Wassererwaermer))
         {
-            if (!Befehl("element_anlegen", new JsonObject { ["klasse"] = k.Klasse, ["kennzeichen"] = k.Kz, ["geschoss"] = "EG" })) continue;
+            var w = k.Wahl!;
+            var par = new JsonObject { ["klasse"] = w.Klasse, ["kennzeichen"] = k.Kz, ["geschoss"] = "EG" };
+            if (w.SanitaerArt is { } art) par["eigenschaften"] = new JsonObject { ["sanitaerArt"] = art };
+            // Träger-Klasse (Urinal als WC, Entnahmestelle als Ausgussbecken): Anschlüsse aus der Zuordnungstabelle statt der Katalogvorgabe
+            if (w.EigeneAnschluesse)
+                par["anschluesse"] = new JsonArray(w.Anschluesse.Select(a => (JsonNode)new JsonObject
+                    { ["name"] = a, ["medium"] = a.ToUpperInvariant(), ["fluss"] = a == "sw" ? "raus" : "rein" }).ToArray());
+            if (!Befehl("element_anlegen", par)) continue;
             Zuordnung[k.Kz] = k.E.Id;
             foreach (var c in k.Conn)
-                if (Medium(c) is { } m && Anschluesse[k.Klasse!].Contains(m.ToLowerInvariant())) anschluss[(k.E.Id, c.Id)] = $"{k.Kz}.{m.ToLowerInvariant()}";
+                if (Medium(c) is { } m && w.Anschluesse.Contains(m.ToLowerInvariant())) anschluss[(k.E.Id, c.Id)] = $"{k.Kz}.{m.ToLowerInvariant()}";
         }
+
+        // Produktlinien: je Revit-Rohrsegment eine KICAD-Familie (Kategorie Rohr) mit den Grössen des Segments (DN, Aussen-, Innendurchmesser aus
+        // Revit); Name aus der Zuordnungstabelle bzw. «Revit: <Segment>».
+        var serien = new JsonArray();
+        var namen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in knoten.Values.Where(k => k.E is Pipe).GroupBy(k => ((Pipe)k.E).PipeSegment?.Id ?? ElementId.InvalidElementId))
+        {
+            if (g.Key == ElementId.InvalidElementId || doc.GetElement(g.Key) is not PipeSegment seg) continue;
+            var typ = doc.GetElement(g.First().E.GetTypeId());
+            var (name, quelle) = zuordnung.Produktlinie(typ, seg.Name);
+            if (!namen.Add(name)) name += $" ({seg.Name})";
+            var typen = new JsonArray(); var dns = new HashSet<double>();
+            foreach (var s in seg.GetSizes().OrderBy(s => s.NominalDiameter))
+            {
+                double dn = Math.Round(s.NominalDiameter * Mm), da = Math.Round(s.OuterDiameter * Mm, 2), di = Math.Round(s.InnerDiameter * Mm, 2);
+                if (dn <= 0 || !dns.Add(dn)) continue;
+                typen.Add(new JsonObject { ["name"] = $"DN {dn}", ["werte"] = new JsonObject { ["dn"] = dn, ["da"] = da, ["di"] = di } });
+            }
+            if (typen.Count == 0) continue;
+            var id = $"revit-seg-{seg.Id.Value}";
+            var def = new JsonObject
+            {
+                ["format"] = 1, ["id"] = id, ["name"] = name, ["kategorie"] = "Rohr", ["hersteller"] = "aus dem Revit-Modell",
+                ["beschreibung"] = $"Aus dem Revit-Rohrsegment «{seg.Name}» ({doc.Title}) übernommen; DN, Aussen- und Innendurchmesser wie in Revit, nicht gegen Herstellerunterlagen geprüft. Zuordnung: {quelle}.",
+                ["version"] = 1, ["status"] = "entwurf",
+                ["parameter"] = new JsonArray(
+                    new JsonObject { ["name"] = "dn", ["art"] = "typ", ["datentyp"] = "dn", ["gruppe"] = "abmessung", ["ziel"] = "dn", ["beschreibung"] = "Nennweite (Revit: Nenndurchmesser, gerundet)" },
+                    new JsonObject { ["name"] = "da", ["art"] = "typ", ["datentyp"] = "laenge", ["gruppe"] = "abmessung", ["beschreibung"] = "Aussendurchmesser (Revit)" },
+                    new JsonObject { ["name"] = "di", ["art"] = "typ", ["datentyp"] = "laenge", ["gruppe"] = "abmessung", ["beschreibung"] = "Innendurchmesser (Revit)" }),
+                ["typen"] = typen, ["koerper"] = new JsonArray(), ["anschluesse"] = new JsonArray(),
+                ["leitung"] = new JsonObject { ["querschnitt"] = "rund", ["groesse"] = new JsonObject { ["dn"] = "dn" }, ["aussen"] = "da", ["innen"] = "di" },
+            };
+            Befehl("familie_entwurf", new JsonObject { ["definition"] = def });
+            produktlinien[seg.Id] = (id, dns);
+            serien.Add($"{seg.Name} → {name} ({quelle}; {g.Count()} Rohre, {typen.Count} Grössen)");
+        }
+        Statistik["produktlinien"] = serien;
 
         // Wurzeln und Fliessrichtung je Netzteil
         var wurzeln = new JsonArray();
@@ -377,7 +400,12 @@ public sealed class RevitNetz
             // (betrifft Netzteile ohne Wurzel bzw. Ringe; 05.12.2026: 12 Ablehnungen «Fliessrichtung widerspricht sich»)
             if (ApparatRaus(a) == false || ApparatRaus(b) == true) { (a, b) = (b, a); umgedreht++; }
             var par = new JsonObject { ["kennzeichen"] = k.Kz, ["strang"] = k.Medium + "-1", ["geschoss"] = "EG", ["punkte"] = new JsonArray(Punkt(a.Origin), Punkt(b.Origin)) };
-            if (Math.Round(Dn(k)) is > 0 and var dn) par["dn"] = dn;
+            if (Math.Round(Dn(k)) is > 0 and var dn)
+            {
+                par["dn"] = dn;
+                if (k.E is Pipe pi && pi.PipeSegment is { } sg && produktlinien.TryGetValue(sg.Id, out var pl) && pl.Dn.Contains(dn))
+                { par["serie"] = pl.Id; par["groesse"] = new JsonObject { ["dn"] = dn }; }
+            }
             if (k.E.get_Parameter(BuiltInParameter.RBS_PIPE_SLOPE)?.AsDouble() is > 0 and var s) par["eigenschaften"] = new JsonObject { ["gefaelle"] = Math.Round(s * 100, 2) };
             if (Ziel(a) is { } von) { par["von"] = von; erledigt.Add((k.E.Id, a.Id)); }
             if (Ziel(b) is { } nach) { par["nach"] = nach; erledigt.Add((k.E.Id, b.Id)); }

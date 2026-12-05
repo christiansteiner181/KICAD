@@ -32,13 +32,25 @@ Beispiel eines Kommentars am Rohr: `KICAD SW anschluss: ΣDU 2 → DN 90`, mit B
 ## Befunde und offene Punkte
 
 1. ~~Lesen ist langsam (200 s).~~ Behoben am 05.12.2026, jetzt 1,7 s: Die Übernahme läuft als ein Paket (siehe oben).
-2. **Apparateart nur aus dem Namen** (WC, Waschtisch, Dusche usw., deutsch und englisch). Urinale und Gartenventile («Hose Bib») sind nicht zugeordnet. Für den Einsatz: Zuordnung über einen Familienparameter oder eine Tabelle.
+2. ~~Apparateart nur aus dem Namen.~~ Seit 05.12.2026 gibt es die Zuordnungstabelle `kataloge/revit_zuordnung.json`. Vorrang: Revit-Parameter `KICAD_Apparat` / `KICAD_SanitaerArt` › Tabelle › nicht zugeordnet.
+   - Die Sanitärart kommt aus der Tabelle oder aus der Vorgabe der Klasse; Bodenabläufe nach dem Durchmesser des Revit-Anschlusses.
+   - Urinal, Bidet und Entnahmestelle haben in KICAD keine eigene Klasse. Sie werden mit einer Träger-Klasse und eigenen Anschlüssen angelegt (Urinal als WC, Bidet als Waschtisch, Gartenventil als Ausgussbecken nur mit Kaltwasser) – offene Frage an Christian.
+   - Snowdon Towers: alle 179 Apparate zugeordnet, keine Ablehnung.
+   - «sink» wird zu Spültisch (20 Stück), das ist im Modell nicht geprüft.
+   - Ein Katalogtest prüft die Tabelle gegen Klassen und Sanitärarten.
 3. **Leitungsart Abwasser geschätzt.** Revit kennt keine Stränge mit Art (Fallstrang usw.). Darum rechnet der Kern Anschlussleitungen als Einzelanschluss, und senkrechte Kurzstücke erscheinen mit unsinnigem Gefälle (z. B. 39 051 %). Nötig ist eine Strangbildung aus Revit-Systemen bzw. aus der Geometrie (senkrecht = Fallleitung).
-4. **Trinkwasser ohne Rohrwahl.** Ohne Zuordnung Revit-Rohrtyp ↔ KICAD-Produktlinie gibt es keine Belastungswerttabelle. Geschrieben werden darum nur ΣLU, QT und QD.
-5. **Bericht unvollständig.** «Gezeichnet zu klein» meldet der Kern bei 335 Leitungen. Das US-Modell hat Zollmasse, die DN ist aus dem Durchmesser gerundet. Die Hauptleitungen (grösste ΣDU/ΣLU) sind im Bericht noch nicht aufgeführt, die Plausibilität ist darum noch nicht beurteilt.
+4. **Produktlinien aus Revit.** Seit 05.12.2026 wird jedes Revit-Rohrsegment zu einer KICAD-Produktlinie (Familie Kategorie Rohr) mit den Grössen des Segments: DN, Aussen- und Innendurchmesser **aus Revit**, nicht aus einer Herstellerunterlage.
+   - Der Name kommt aus `KICAD_Produktlinie` bzw. der Tabelle (die 9 Systeme mit Belastungswerttabelle: Mapress Edelstahl, Sanipex MT/Classic, iFIT, Instaflex, Optipress, Optiflex, FlowFit, PushFit), sonst «Revit: <Segment>».
+   - Abwasser vergleicht damit mit dem Innendurchmesser aus Revit statt der DN; «gezeichnet zu klein» sank von 332 auf 251.
+   - Trinkwasser bekommt ein Rohr, sobald die Produktlinie einem dieser Systeme zugeordnet ist. Im US-Beispiel (Copper K, PVC Schedule 40, Steel Schedule 40) passt keines, darum dort weiter nur ΣLU, QT und QD.
+   - Die Zuordnung nicht-schweizerischer Rohre zu einem Schweizer System wäre geraten und ist darum bewusst nicht in der Tabelle.
+5. **Plausibilität der Hauptleitungen.** Der Bericht nennt jetzt je Medium die drei Leitungen mit der grössten Summe.
+   - Schmutzwasser-Fallleitung: ΣDU 147,1 → DN 150 (gezeichnet: Innendurchmesser 254,8 mm, ausreichend).
+   - Kaltwasser-Hauptleitung: ΣLU 356 → QD 1,62 l/s.
+   - Bei 251 Leitungen meldet der Kern «gezeichnet zu klein». Im US-Modell sind das vor allem Anschlussleitungen; eine Beurteilung von Hand steht aus.
 6. **Armaturen sind als T-Stück abgebildet** (Ventile, Zähler), Ringe werden in Suchreihenfolge gerichtet.
 7. **Nicht geprüft:** das deutsche Beispiel «BIM_Projekt_Golden_Nugget-Gebaeudetechnik.rvt», ein echtes H+K-Revit-Projekt, der Knopf in der Oberfläche (nur der unbeaufsichtigte Lauf ist erprobt), und das gleichzeitig geladene HK-AI-BIM-Add-in. In den Läufen hat es keine Dialoge ausgelöst.
 
 ## Nächste Schritte (Vorschlag)
 
-Zuordnungstabellen für Apparate und Rohrtypen. Strangbildung für Abwasser. Danach ein echtes H+K-Modell, und die Ergebnisse statt als Kommentar in eigene Parameter (gemeinsame Parameter KICAD_DN_Soll, KICAD_Beleg).
+Strangbildung für Abwasser. Danach ein echtes H+K-Modell, und die Ergebnisse statt als Kommentar in eigene Parameter (gemeinsame Parameter KICAD_DN_Soll, KICAD_Beleg).

@@ -56,7 +56,13 @@ public static class Probe
             bericht["ergebnis"] = new JsonObject
             {
                 ["leitungenGerechnet"] = zeilen.Count, ["mitErgebnis"] = mitSoll, ["gezeichnetZuKlein"] = zuKlein,
-                ["beispiele"] = new JsonArray(zeilen.Where(z => z["dnSoll"] is not null || z["qd"] is not null).Take(8).Select(z => (JsonNode)z.DeepClone()).ToArray()),
+                // Hauptleitungen zur Plausibilität: je Medium die drei mit der grössten Summe
+                ["hauptleitungen"] = new JsonArray(zeilen.Where(z => z["dnSoll"] is not null || z["qd"] is not null)
+                    .GroupBy(z => (string?)z["medium"] ?? "")
+                    .SelectMany(g => g.OrderByDescending(z => (double?)(z["summeDu"] ?? z["summeLu"]) ?? 0).Take(3))
+                    .Select(z => (JsonNode)z.DeepClone()).ToArray()),
+                ["trinkwasserMitRohr"] = zeilen.Count(z => z["rohrSoll"] is JsonValue),
+                ["trinkwasserOhneTabelle"] = zeilen.Count(z => z["qd"] is not null && z["tabelle"] is null),
             };
 
             var t1 = uhr.ElapsedMilliseconds;
