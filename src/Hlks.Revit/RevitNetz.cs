@@ -27,7 +27,31 @@ public sealed class RevitNetz
 
     readonly Document doc;
     readonly Dictionary<ElementId, Knoten> knoten = [];
-    int abgelehnt;
+    readonly Befehlsfolge folge = new();
+
+    /// <summary>Alle Befehle der Übernahme als EIN Kern-Befehl in einer Arbeitskopie (Leistung 05.12.2026: einzeln kopierte der Kern je Befehl
+    /// das ganze Modell und prüfte das Umfeld – bei rund 6000 Befehlen 200 s). Ein abgelehnter Teilbefehl bricht die Folge nicht ab; was er bis
+    /// zum Fehler angelegt hat, bleibt (z. B. eine Leitung ohne die widersprüchliche Verbindung).</summary>
+    sealed class Befehlsfolge : IBefehl
+    {
+        public const string Befehlsname = "revit_uebernahme";
+        public string Name => Befehlsname;
+        public string Beschreibung => "Übernahme eines Revit-Sanitärnetzes (Machbarkeitsprobe): führt die gesammelten Befehle in einem Paket aus.";
+        public IReadOnlyList<ParameterDef> Parameter { get; } = [];
+        public List<(string Befehl, JsonObject Parameter)> Befehle { get; } = [];
+        public List<string> Fehler { get; } = [];
+
+        public void Ausfuehren(Kontext k, JsonObject p)
+        {
+            foreach (var (name, par) in Befehle)
+            {
+                try { k.Projekt.Befehle.Hole(name).Ausfuehren(k, par); }
+                catch (HlksFehler f) { Fehler.Add($"{name} abgelehnt: {f.Message} ({par["kennzeichen"] ?? par["von"]?.ToString()})"); }
+                catch (Exception ex) when (ex is FormatException or InvalidOperationException or KeyNotFoundException or System.Text.Json.JsonException)
+                { Fehler.Add($"{name} abgelehnt: {ex.Message} ({par["kennzeichen"] ?? par["von"]?.ToString()})"); }
+            }
+        }
+    }
 
     enum Art { Leitung, Formteil, Apparat, Wassererwaermer }
 
@@ -77,8 +101,20 @@ public sealed class RevitNetz
             ["klasse"] = "Geschoss", ["kennzeichen"] = "EG", ["teilVon"] = "GEB", ["eigenschaften"] = new JsonObject { ["kote"] = 0, ["hoehe"] = 3000 },
         });
         Befehl("element_anlegen", new JsonObject { ["klasse"] = "Anlage", ["kennzeichen"] = "A-REVIT", ["name"] = $"Sanitär aus {doc.Title}" });
+        var uhr = System.Diagnostics.Stopwatch.StartNew();
         Sammeln();
+        long sammeln = uhr.ElapsedMilliseconds;
         Uebertragen();
+        long aufbau = uhr.ElapsedMilliseconds - sammeln;
+        // Kern: alles in einem Befehl
+        Projekt.Befehle.Hinzufuegen(folge);
+        var r = Projekt.Ausfuehren(Befehlsfolge.Befehlsname, null);
+        if (!r.Angenommen) Meldungen.Add($"Übernahme abgelehnt: {r.Fehler}");
+        foreach (var f in folge.Fehler.Take(40)) Meldungen.Add(f);
+        foreach (var kz in Zuordnung.Keys.Where(kz => Projekt.Modell.Finde(kz) is null).ToList()) Zuordnung.Remove(kz);
+        Statistik["befehle"] = folge.Befehle.Count;
+        Statistik["abgelehnt"] = folge.Fehler.Count;
+        Statistik["zeiten_ms"] = new JsonObject { ["revitLesen"] = sammeln, ["netzRichten"] = aufbau, ["kern"] = uhr.ElapsedMilliseconds - sammeln - aufbau };
     }
 
     // ---------- Revit lesen ----------
@@ -238,13 +274,11 @@ public sealed class RevitNetz
 
     // ---------- KICAD-Projekt aufbauen ----------
 
+    /// <summary>Befehl für die Übernahme vormerken (ausgeführt am Ende als ein Paket); Ablehnungen meldet die Befehlsfolge.</summary>
     bool Befehl(string name, JsonObject par)
     {
-        var r = Projekt.Ausfuehren(name, par);
-        if (r.Angenommen) return true;
-        abgelehnt++;
-        if (Meldungen.Count < 40) Meldungen.Add($"{name} abgelehnt: {r.Fehler} ({par["kennzeichen"] ?? par["von"]?.ToString()})");
-        return false;
+        folge.Befehle.Add((name, par));
+        return true;
     }
 
     static JsonArray Punkt(XYZ p) => new(Math.Round(p.X * Mm, 1), Math.Round(p.Y * Mm, 1), Math.Round(p.Z * Mm, 1));
@@ -332,13 +366,16 @@ public sealed class RevitNetz
                 Befehl("verbinden", w.EndsWith(".ein", StringComparison.Ordinal) ? new JsonObject { ["von"] = f, ["nach"] = w } : new JsonObject { ["von"] = w, ["nach"] = f });
 
         // Leitungen in Fliessrichtung, mit den Anschlüssen an Formteilen, Apparaten und Wurzeln
-        int ungerichtet = 0;
+        int ungerichtet = 0, umgedreht = 0;
         var erledigt = new HashSet<(ElementId, int)>();
         foreach (var k in knoten.Values.Where(k => k.Art == Art.Leitung))
         {
             if (k.Conn.Count < 2) { Meldungen.Add($"{k.Kz}: weniger als zwei Enden – übersprungen"); continue; }
             if (k.Anfang is null) { ungerichtet++; k.Anfang = k.Conn[0]; }
             var a = k.Anfang; var b = k.Conn.First(c => c.Id != a.Id);
+            // Ein Apparat gibt die Richtung vor: am Anfang darf nur ein «raus», am Ende nur ein «rein» hängen – sonst Rohr umdrehen
+            // (betrifft Netzteile ohne Wurzel bzw. Ringe; 05.12.2026: 12 Ablehnungen «Fliessrichtung widerspricht sich»)
+            if (ApparatRaus(a) == false || ApparatRaus(b) == true) { (a, b) = (b, a); umgedreht++; }
             var par = new JsonObject { ["kennzeichen"] = k.Kz, ["strang"] = k.Medium + "-1", ["geschoss"] = "EG", ["punkte"] = new JsonArray(Punkt(a.Origin), Punkt(b.Origin)) };
             if (Math.Round(Dn(k)) is > 0 and var dn) par["dn"] = dn;
             if (k.E.get_Parameter(BuiltInParameter.RBS_PIPE_SLOPE)?.AsDouble() is > 0 and var s) par["eigenschaften"] = new JsonObject { ["gefaelle"] = Math.Round(s * 100, 2) };
@@ -350,6 +387,7 @@ public sealed class RevitNetz
             anschluss[(k.E.Id, b.Id)] = k.Kz + ".ende";
         }
         Statistik["leitungenOhneRichtung"] = ungerichtet;
+        Statistik["leitungenUmgedreht"] = umgedreht;
 
         // Übrige Verbindungen (Formteil–Formteil, Formteil–Apparat, Rohr–Rohr): stromauf → stromab
         int verbunden = 0;
@@ -371,10 +409,17 @@ public sealed class RevitNetz
                 }
             }
         Statistik["verbindungenEinzeln"] = verbunden;
-        Statistik["abgelehnt"] = abgelehnt;
     }
 
     readonly Dictionary<(ElementId, int), string?> wurzelAnschluss = [];
+
+    /// <summary>Richtung des Apparats bzw. Wassererwärmers am Leitungsende c (über den verbundenen Anschluss); null ohne Apparat.</summary>
+    bool? ApparatRaus(Connector c)
+    {
+        foreach (var r in Gegenueber(c))
+            if (knoten.TryGetValue(r.Owner.Id, out var n) && anschluss.ContainsKey((r.Owner.Id, r.Id)) && Raus(n, r) is bool b) return b;
+        return null;
+    }
 
     /// <summary>Fliesst am Anschluss eines Apparats bzw. Wassererwärmers Wasser hinaus (true) oder hinein (false); null bei Leitung/Formteil.</summary>
     static bool? Raus(Knoten k, Connector c) => k.Art switch

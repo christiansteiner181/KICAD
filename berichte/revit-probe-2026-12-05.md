@@ -10,9 +10,12 @@ Lauf am Autodesk-Beispiel «Snowdon Towers Sample Plumbing.rvt», Revit 2027.4, 
 
 | Schritt | Ergebnis | Zeit |
 |---|---|---|
-| Revit lesen → KICAD-Projekt | 3051 Rohre (KW 1538, WW 681, SW 832), 2776 Formteile, 178 Apparate, 31 Wassererwärmer; 3041 Leitungen übernommen, 10 abgelehnt | 200 s |
-| Kern rechnen (`sanitaer_dimensionierung`, Normtabellen aus dem Büroordner) | 3041 Leitungen, 2625 mit Ergebnis | 0,3 s |
-| Zurückschreiben (Kommentar am Rohr, eine Transaktion) | 2625 geschrieben, alle 2625 zurückgelesen | 2,3 s |
+| Revit lesen → KICAD-Projekt | 3051 Rohre (KW 1538, WW 681, SW 832), 2776 Formteile, 178 Apparate, 31 Wassererwärmer; alle 3051 Leitungen übernommen, 0 abgelehnt (6240 Kern-Befehle) | 1,7 s (Revit lesen 0,3 s, Netz richten 0,7 s, Kern 0,8 s) |
+| Kern rechnen (`sanitaer_dimensionierung`, Normtabellen aus dem Büroordner) | 3051 Leitungen, 2627 mit Ergebnis | 0,5 s |
+| Zurückschreiben (Kommentar am Rohr, eine Transaktion) | 2627 geschrieben, alle 2627 zurückgelesen | 2,3 s |
+| **Gesamt** | | **5,5 s** |
+
+Im ersten Lauf dauerte das Lesen 200 s, weil der Kern jeden der rund 6000 Befehle einzeln ausführte und dabei jedes Mal das ganze Modell kopierte und das Umfeld prüfte. Seit dem 05.12.2026 läuft die Übernahme als **ein** eigener Kern-Befehl (`revit_uebernahme`, registriert über `Projekt.Befehle.Hinzufuegen`, am Kern selbst unverändert). Die Teilbefehle laufen in einer einzigen Arbeitskopie; ein abgelehnter Teilbefehl bricht die Folge nicht ab. Rohre, deren Richtung einem Apparateanschluss widerspricht (Netzteile ohne Wurzel), werden umgedreht (8 Rohre).
 
 Fliessrichtung: 35 von 41 Netzteilen haben eine Wurzel. Wurzeln sind der Gebäudeanschluss aus Revit («BuildingConnection») bzw. der Wassererwärmer. Die 6 kleinen Netzteile ohne Wurzel (zusammen 90 Leitungen) bekamen eine zufällige Richtung.
 
@@ -28,7 +31,7 @@ Beispiel eines Kommentars am Rohr: `KICAD SW anschluss: ΣDU 2 → DN 90`, mit B
 
 ## Befunde und offene Punkte
 
-1. **Lesen ist langsam (200 s).** Der Kern führt rund 6000 einzelne Befehle mit voller Prüfung aus. Das Rechnen selbst ist schnell. Für den Einsatz Leitungen gebündelt anlegen, oder eine Abbildung ohne Befehlsweg vorsehen.
+1. ~~Lesen ist langsam (200 s).~~ Behoben am 05.12.2026, jetzt 1,7 s: Die Übernahme läuft als ein Paket (siehe oben).
 2. **Apparateart nur aus dem Namen** (WC, Waschtisch, Dusche usw., deutsch und englisch). Urinale und Gartenventile («Hose Bib») sind nicht zugeordnet. Für den Einsatz: Zuordnung über einen Familienparameter oder eine Tabelle.
 3. **Leitungsart Abwasser geschätzt.** Revit kennt keine Stränge mit Art (Fallstrang usw.). Darum rechnet der Kern Anschlussleitungen als Einzelanschluss, und senkrechte Kurzstücke erscheinen mit unsinnigem Gefälle (z. B. 39 051 %). Nötig ist eine Strangbildung aus Revit-Systemen bzw. aus der Geometrie (senkrecht = Fallleitung).
 4. **Trinkwasser ohne Rohrwahl.** Ohne Zuordnung Revit-Rohrtyp ↔ KICAD-Produktlinie gibt es keine Belastungswerttabelle. Geschrieben werden darum nur ΣLU, QT und QD.
@@ -38,4 +41,4 @@ Beispiel eines Kommentars am Rohr: `KICAD SW anschluss: ΣDU 2 → DN 90`, mit B
 
 ## Nächste Schritte (Vorschlag)
 
-Zuordnungstabellen für Apparate und Rohrtypen. Strangbildung für Abwasser. Gebündeltes Anlegen. Danach ein echtes H+K-Modell, und die Ergebnisse statt als Kommentar in eigene Parameter (gemeinsame Parameter KICAD_DN_Soll, KICAD_Beleg).
+Zuordnungstabellen für Apparate und Rohrtypen. Strangbildung für Abwasser. Danach ein echtes H+K-Modell, und die Ergebnisse statt als Kommentar in eigene Parameter (gemeinsame Parameter KICAD_DN_Soll, KICAD_Beleg).
