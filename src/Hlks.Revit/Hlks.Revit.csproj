@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Machbarkeitsprobe «KICAD-Kern in Revit» (Christian 05.12.2026: «Machbarkeitsprobe Kern»): Revit-Add-in, das ein Sanitärnetz aus dem
+       offenen Revit-Modell in ein KICAD-Projekt überträgt, mit dem Kern dimensioniert und das Ergebnis zurückschreibt.
+       Bewusst NICHT in HLKS_CAD.slnx: braucht ein installiertes Revit 2027 (RevitAPI.dll), Cloud-Sitzungen und stand_pruefen bauen es nicht. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>Hlks.Revit</RootNamespace>
+    <!-- Kern und seine Pakete neben das Add-in kopieren (Revit lädt aus dem Ordner der Add-in-Assembly) -->
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RevitOrdner Condition="'$(RevitOrdner)' == ''">C:\Program Files\Autodesk\Revit 2027</RevitOrdner>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="RevitAPI">
+      <HintPath>$(RevitOrdner)\RevitAPI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RevitAPIUI">
+      <HintPath>$(RevitOrdner)\RevitAPIUI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hlks.Kern\Hlks.Kern.csproj" />
+  </ItemGroup>
+
+</Project>
